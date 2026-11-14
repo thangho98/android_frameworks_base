@@ -111,6 +111,9 @@ public class PcModeTile extends QSTileImpl<BooleanState> {
             mIcon = maybeLoadResourceIcon(R.drawable.ic_qs_pc_mode);
         }
         state.icon = mIcon;
+        // Subtitle as in the PC mode app tile (Đang bật / Tắt).
+        state.secondaryLabel = mContext.getString(state.value
+                ? R.string.quick_settings_pc_mode_on : R.string.quick_settings_pc_mode_off);
         state.contentDescription = state.label;
         state.state = state.value ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE;
     }

@@ -159,6 +159,7 @@ class DesktopDisplayModeControllerTest(
                 mainExecutor,
                 desktopState,
                 deviceStateManager,
+                { java.util.Optional.empty() },
             )
         runningTasks.add(freeformTask)
         runningTasks.add(fullscreenTask)

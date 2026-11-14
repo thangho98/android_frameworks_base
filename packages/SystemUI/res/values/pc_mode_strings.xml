@@ -2,4 +2,6 @@
 <!-- J716F: label for the PC mode quick settings tile. -->
 <resources>
     <string name="quick_settings_pc_mode_label" translatable="false">PC mode</string>
+    <string name="quick_settings_pc_mode_on" translatable="false">Đang bật</string>
+    <string name="quick_settings_pc_mode_off" translatable="false">Tắt</string>
 </resources>

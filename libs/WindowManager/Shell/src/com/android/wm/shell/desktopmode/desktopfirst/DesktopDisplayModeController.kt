@@ -17,6 +17,7 @@
 package com.android.wm.shell.desktopmode.desktopfirst
 
 import android.app.WindowConfiguration.ACTIVITY_TYPE_STANDARD
+import android.app.WindowConfiguration.WINDOWING_MODE_FREEFORM
 import android.app.WindowConfiguration.WINDOWING_MODE_FULLSCREEN
 import android.app.WindowConfiguration.WINDOWING_MODE_UNDEFINED
 import android.app.WindowConfiguration.windowingModeToString
@@ -45,16 +46,20 @@ import com.android.wm.shell.RootTaskDisplayAreaOrganizer
 import com.android.wm.shell.ShellTaskOrganizer
 import com.android.wm.shell.common.DisplayController
 import com.android.wm.shell.common.ShellExecutor
+import com.android.wm.shell.desktopmode.DesktopTasksController
 import com.android.wm.shell.desktopmode.desktopwallpaperactivity.DesktopWallpaperActivityTokenProvider
 import com.android.wm.shell.protolog.ShellProtoLogGroup.WM_SHELL_DESKTOP_MODE
 import com.android.wm.shell.shared.annotations.ShellMainThread
+import com.android.wm.shell.shared.desktopmode.DesktopModeTransitionSource
 import com.android.wm.shell.shared.desktopmode.DesktopState
 import com.android.wm.shell.sysui.ShellCommandHandler
 import com.android.wm.shell.sysui.ShellController
 import com.android.wm.shell.sysui.ShellInit
 import com.android.wm.shell.sysui.UserChangeListener
 import com.android.wm.shell.transition.Transitions
+import dagger.Lazy
 import java.io.PrintWriter
+import java.util.Optional
 
 /** Controls the display windowing mode in desktop mode */
 class DesktopDisplayModeController(
@@ -73,6 +78,7 @@ class DesktopDisplayModeController(
     @ShellMainThread private val mainExecutor: ShellExecutor,
     private val desktopState: DesktopState,
     private val deviceStateManager: DeviceStateManager,
+    private val desktopTasksController: Lazy<Optional<DesktopTasksController>>,
 ) {
 
     /**
@@ -108,8 +114,9 @@ class DesktopDisplayModeController(
     private val pcModeObserver =
         object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
-                applyPcModeRotation(isPcModeEnabled())
+                val justTurnedOff = applyPcModeRotation(isPcModeEnabled())
                 updateDefaultDisplayWindowingMode()
+                if (justTurnedOff) moveDesktopWindowsToFullscreen()
             }
         }
 
@@ -367,9 +374,9 @@ class DesktopDisplayModeController(
      * PC mode always runs landscape (ROTATION_0 is landscape on this device). Entering saves the
      * user's rotation settings first; leaving puts back exactly what was there, deleting keys that
      * did not exist before. Idempotent, so it also repairs state after a reboot or when the toggle
-     * is changed from outside the tile.
+     * is changed from outside the tile. Returns true when this call turned PC mode off.
      */
-    private fun applyPcModeRotation(enabled: Boolean) {
+    private fun applyPcModeRotation(enabled: Boolean): Boolean {
         val resolver = context.contentResolver
         val saved = Settings.Global.getString(resolver, PC_MODE_PRIOR_SAVED) == "1"
         if (enabled && !saved) {
@@ -396,7 +403,30 @@ class DesktopDisplayModeController(
             }
             Settings.Global.putString(resolver, PC_MODE_PRIOR_SAVED, null)
             logV("PC mode off: rotation settings restored")
+            return true
         }
+        return false
+    }
+
+    /**
+     * Leaving PC mode puts every window on the built-in display back to full screen, like ZUI.
+     * Skipped while keyboard + touchpad (or another automatic rule) still keep the display
+     * desktop-first. The most recently used window is moved last so it ends up on top.
+     */
+    private fun moveDesktopWindowsToFullscreen() {
+        if (canDesktopFirstModeBeEnabledOnDefaultDisplay()) return
+        val controller = desktopTasksController.get().orElse(null) ?: return
+        shellTaskOrganizer
+            .getRunningTasks(DEFAULT_DISPLAY)
+            .filter {
+                it.activityType == ACTIVITY_TYPE_STANDARD &&
+                    it.windowingMode == WINDOWING_MODE_FREEFORM
+            }
+            .sortedBy { it.lastActiveTime }
+            .forEach {
+                logV("PC mode off: moving task %d to fullscreen", it.taskId)
+                controller.moveToFullscreen(it.taskId, DesktopModeTransitionSource.UNKNOWN)
+            }
     }
 
     /** Same provider call as `settings delete system <key>`. */
