@@ -21,11 +21,14 @@ import android.app.WindowConfiguration.WINDOWING_MODE_FULLSCREEN
 import android.app.WindowConfiguration.WINDOWING_MODE_UNDEFINED
 import android.app.WindowConfiguration.windowingModeToString
 import android.content.Context
+import android.database.ContentObserver
+import android.net.Uri
 import android.hardware.devicestate.DeviceState
 import android.hardware.devicestate.DeviceStateManager
 import android.hardware.input.InputManager
 import android.os.Handler
 import android.os.SystemProperties
+import android.os.UserHandle
 import android.provider.Settings
 import android.provider.Settings.Global.DEVELOPMENT_FORCE_DESKTOP_MODE_ON_EXTERNAL_DISPLAYS
 import android.util.IndentingPrintWriter
@@ -100,6 +103,16 @@ class DesktopDisplayModeController(
     // True if the last notified device state is eligible for desktop-first.
     private var isDesktopFirstDeviceState = false
 
+    // J716F "PC mode": user toggle (QS tile) that forces desktop-first on the built-in display.
+    // OR-ed with the automatic keyboard+touchpad rule below; it never turns desktop-first off.
+    private val pcModeObserver =
+        object : ContentObserver(mainHandler) {
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                applyPcModeRotation(isPcModeEnabled())
+                updateDefaultDisplayWindowingMode()
+            }
+        }
+
     private val deviceStateCallback =
         object : DeviceStateManager.DeviceStateCallback {
             override fun onDeviceStateChanged(state: DeviceState) {
@@ -130,6 +143,11 @@ class DesktopDisplayModeController(
     init {
         shellInit.addInitCallback({ onInit() }, this)
         inputManager.registerInputDeviceListener(inputDeviceListener, mainHandler)
+        context.contentResolver.registerContentObserver(
+            Settings.Global.getUriFor(PC_MODE_SETTING),
+            /* notifyForDescendants= */ false,
+            pcModeObserver,
+        )
         if (Flags.enableDesktopFirstLaptopStateBugfix()) {
             deviceStateManager.registerCallback(mainExecutor, deviceStateCallback)
         }
@@ -137,6 +155,8 @@ class DesktopDisplayModeController(
 
     private fun onInit() {
         shellCommandHandler.addDumpCallback(this::dump, this)
+        // Reconcile after a reboot or a SystemUI restart: the rotation lock must match the toggle.
+        applyPcModeRotation(isPcModeEnabled())
         if (Flags.enableDesktopFirstUserChangeBugfix()) {
             shellController.addUserChangeListener(
                 object : UserChangeListener {
@@ -252,6 +272,11 @@ class DesktopDisplayModeController(
             isDefaultDisplayDesktopEligible,
         )
         if (isDefaultDisplayDesktopEligible) {
+            val isPcModeEnabled = isPcModeEnabled()
+            logV("canDesktopFirstModeBeEnabledOnDefaultDisplay: isPcModeEnabled=%b", isPcModeEnabled)
+            if (isPcModeEnabled) {
+                return true
+            }
             val isExtendedDisplayEnabled = isExtendedDisplayEnabled()
             val hasExternalDisplay = hasExternalDisplay()
             logV(
@@ -335,6 +360,53 @@ class DesktopDisplayModeController(
         return desktopState.isDesktopModeSupportedOnDisplay(DEFAULT_DISPLAY)
     }
 
+    private fun isPcModeEnabled(): Boolean =
+        Settings.Global.getInt(context.contentResolver, PC_MODE_SETTING, 0) != 0
+
+    /**
+     * PC mode always runs landscape (ROTATION_0 is landscape on this device). Entering saves the
+     * user's rotation settings first; leaving puts back exactly what was there, deleting keys that
+     * did not exist before. Idempotent, so it also repairs state after a reboot or when the toggle
+     * is changed from outside the tile.
+     */
+    private fun applyPcModeRotation(enabled: Boolean) {
+        val resolver = context.contentResolver
+        val saved = Settings.Global.getString(resolver, PC_MODE_PRIOR_SAVED) == "1"
+        if (enabled && !saved) {
+            for (key in PC_MODE_ROTATION_KEYS) {
+                val prior =
+                    Settings.System.getStringForUser(resolver, key, UserHandle.USER_CURRENT)
+                Settings.Global.putString(resolver, PC_MODE_PRIOR_PREFIX + key, prior ?: ABSENT)
+            }
+            Settings.Global.putString(resolver, PC_MODE_PRIOR_SAVED, "1")
+            Settings.System.putStringForUser(
+                resolver, Settings.System.ACCELEROMETER_ROTATION, "0", UserHandle.USER_CURRENT)
+            Settings.System.putStringForUser(
+                resolver, Settings.System.USER_ROTATION, "0", UserHandle.USER_CURRENT)
+            logV("PC mode on: rotation locked to landscape")
+        } else if (!enabled && saved) {
+            for (key in PC_MODE_ROTATION_KEYS) {
+                val prior = Settings.Global.getString(resolver, PC_MODE_PRIOR_PREFIX + key)
+                if (prior == null || prior == ABSENT) {
+                    deleteSystemSetting(key)
+                } else {
+                    Settings.System.putStringForUser(resolver, key, prior, UserHandle.USER_CURRENT)
+                }
+                Settings.Global.putString(resolver, PC_MODE_PRIOR_PREFIX + key, null)
+            }
+            Settings.Global.putString(resolver, PC_MODE_PRIOR_SAVED, null)
+            logV("PC mode off: rotation settings restored")
+        }
+    }
+
+    /** Same provider call as `settings delete system <key>`. */
+    private fun deleteSystemSetting(key: String) {
+        val args = android.os.Bundle()
+        args.putInt(Settings.CALL_METHOD_USER_KEY, UserHandle.USER_CURRENT)
+        context.contentResolver.call(
+            Settings.System.CONTENT_URI, Settings.CALL_METHOD_DELETE_SYSTEM, key, args)
+    }
+
     // TODO(b/478792808): Remove suppression
     @SuppressWarnings("ProtoLogNonConstantFormat")
     private fun logV(msg: String, vararg arguments: Any?) {
@@ -367,6 +439,7 @@ class DesktopDisplayModeController(
         pw.println(
             "FORCE_DESKTOP_FIRST_ON_DEFAULT_DISPLAY=" + FORCE_DESKTOP_FIRST_ON_DEFAULT_DISPLAY
         )
+        pw.println("isPcModeEnabled=" + isPcModeEnabled())
         pw.println("hasAnyTouchpadDevice=" + hasAnyTouchpadDevice())
         pw.println("hasAnyPhysicalKeyboardDevice=" + hasAnyPhysicalKeyboardDevice())
         if (Flags.enableDesktopFirstLaptopStateBugfix()) {
@@ -383,5 +456,13 @@ class DesktopDisplayModeController(
 
     companion object {
         private const val TAG = "DesktopDisplayModeController"
+
+        /** Written by the "PC mode" QS tile (SystemUI PcModeTile). */
+        const val PC_MODE_SETTING = "pc_mode_enabled"
+        private const val PC_MODE_PRIOR_PREFIX = "pc_mode_prior_"
+        private const val PC_MODE_PRIOR_SAVED = "pc_mode_prior_saved"
+        private const val ABSENT = "__absent__"
+        private val PC_MODE_ROTATION_KEYS =
+            listOf(Settings.System.ACCELEROMETER_ROTATION, Settings.System.USER_ROTATION)
     }
 }

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- J716F: label for the PC mode quick settings tile. -->
+<resources>
+    <string name="quick_settings_pc_mode_label" translatable="false">PC mode</string>
+</resources>
