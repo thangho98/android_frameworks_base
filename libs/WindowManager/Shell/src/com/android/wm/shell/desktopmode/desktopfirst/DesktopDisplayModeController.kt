@@ -116,9 +116,11 @@ class DesktopDisplayModeController(
     private val pcModeObserver =
         object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
-                val justTurnedOff = applyPcModeRotation(isPcModeEnabled())
+                val enabled = isPcModeEnabled()
+                val justTurnedOff = applyPcModeRotation(enabled)
                 updateDefaultDisplayWindowingMode()
-                if (justTurnedOff) moveDesktopWindowsToFullscreen()
+                if (enabled) activatePcModeDesk()
+                else if (justTurnedOff) moveDesktopWindowsToFullscreen()
             }
         }
 
@@ -166,6 +168,13 @@ class DesktopDisplayModeController(
         shellCommandHandler.addDumpCallback(this::dump, this)
         // Reconcile after a reboot or a SystemUI restart: the rotation lock must match the toggle.
         applyPcModeRotation(isPcModeEnabled())
+        // Defer until the other Shell init callbacks have initialized the desk controllers.
+        mainHandler.post {
+            if (isPcModeEnabled()) {
+                updateDefaultDisplayWindowingMode()
+                activatePcModeDesk()
+            }
+        }
         if (Flags.enableDesktopFirstUserChangeBugfix()) {
             shellController.addUserChangeListener(
                 object : UserChangeListener {
@@ -367,6 +376,16 @@ class DesktopDisplayModeController(
 
     private fun isDefaultDisplayDesktopEligible(): Boolean {
         return desktopState.isDesktopModeSupportedOnDisplay(DEFAULT_DISPLAY)
+    }
+
+    /** A freeform display alone does not activate a desk after the previous desktop was exited. */
+    private fun activatePcModeDesk() {
+        val controller = desktopTasksController.get().orElse(null) ?: return
+        if (controller.isAnyDeskActive(DEFAULT_DISPLAY)) return
+        controller.showDesktopApps(
+            displayId = DEFAULT_DISPLAY,
+            transitionSource = DesktopModeTransitionSource.UNKNOWN,
+        )
     }
 
     private fun isPcModeEnabled(): Boolean =
