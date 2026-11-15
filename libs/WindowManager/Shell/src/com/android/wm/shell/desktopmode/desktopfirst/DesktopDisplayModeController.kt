@@ -36,6 +36,8 @@ import android.util.IndentingPrintWriter
 import android.view.Display.DEFAULT_DISPLAY
 import android.view.IWindowManager
 import android.view.InputDevice
+import android.view.OrientationEventListener
+import android.view.Surface
 import android.view.WindowManager.TRANSIT_CHANGE
 import android.window.DesktopExperienceFlags
 import android.window.WindowContainerTransaction
@@ -371,27 +373,66 @@ class DesktopDisplayModeController(
         Settings.Global.getInt(context.contentResolver, PC_MODE_SETTING, 0) != 0
 
     /**
-     * PC mode always runs landscape (ROTATION_0 is landscape on this device). Entering saves the
-     * user's rotation settings first; leaving puts back exactly what was there, deleting keys that
-     * did not exist before. Idempotent, so it also repairs state after a reboot or when the toggle
-     * is changed from outside the tile. Returns true when this call turned PC mode off.
+     * Keeps PC mode landscape while letting the tablet be flipped: follows the accelerometer but
+     * only ever picks one of the two landscape rotations (the built-in display is portrait at
+     * ROTATION_0).
+     */
+    private val pcModeLandscapeListener =
+        object : OrientationEventListener(context) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == ORIENTATION_UNKNOWN) return
+                val rotation =
+                    when (orientation) {
+                        in 60..120 -> Surface.ROTATION_270 // left side up
+                        in 240..300 -> Surface.ROTATION_90 // right side up
+                        else -> return
+                    }
+                setPcModeUserRotation(rotation)
+            }
+        }
+
+    private fun setPcModeUserRotation(rotation: Int) {
+        val resolver = context.contentResolver
+        val current =
+            Settings.System.getStringForUser(
+                resolver, Settings.System.USER_ROTATION, UserHandle.USER_CURRENT)
+        if (current == rotation.toString()) return
+        Settings.System.putStringForUser(
+            resolver, Settings.System.USER_ROTATION, rotation.toString(), UserHandle.USER_CURRENT)
+    }
+
+    /**
+     * PC mode always runs landscape. Entering saves the user's rotation settings first; leaving
+     * puts back exactly what was there, deleting keys that did not exist before. Idempotent, so it
+     * also repairs the lock after a reboot or when the toggle is changed from outside the tile.
+     * Returns true when this call turned PC mode off.
      */
     private fun applyPcModeRotation(enabled: Boolean): Boolean {
         val resolver = context.contentResolver
         val saved = Settings.Global.getString(resolver, PC_MODE_PRIOR_SAVED) == "1"
-        if (enabled && !saved) {
-            for (key in PC_MODE_ROTATION_KEYS) {
-                val prior =
-                    Settings.System.getStringForUser(resolver, key, UserHandle.USER_CURRENT)
-                Settings.Global.putString(resolver, PC_MODE_PRIOR_PREFIX + key, prior ?: ABSENT)
+        if (enabled) {
+            if (!saved) {
+                for (key in PC_MODE_ROTATION_KEYS) {
+                    val prior =
+                        Settings.System.getStringForUser(resolver, key, UserHandle.USER_CURRENT)
+                    Settings.Global.putString(
+                        resolver, PC_MODE_PRIOR_PREFIX + key, prior ?: ABSENT)
+                }
+                Settings.Global.putString(resolver, PC_MODE_PRIOR_SAVED, "1")
             }
-            Settings.Global.putString(resolver, PC_MODE_PRIOR_SAVED, "1")
             Settings.System.putStringForUser(
                 resolver, Settings.System.ACCELEROMETER_ROTATION, "0", UserHandle.USER_CURRENT)
-            Settings.System.putStringForUser(
-                resolver, Settings.System.USER_ROTATION, "0", UserHandle.USER_CURRENT)
+            // Stay in the current landscape if already there, otherwise start in the stand
+            // position (front camera at the bottom); the listener flips it afterwards.
+            val now =
+                displayController.getDisplay(DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+            setPcModeUserRotation(
+                if (now == Surface.ROTATION_90 || now == Surface.ROTATION_270) now
+                else Surface.ROTATION_270)
+            if (pcModeLandscapeListener.canDetectOrientation()) pcModeLandscapeListener.enable()
             logV("PC mode on: rotation locked to landscape")
         } else if (!enabled && saved) {
+            pcModeLandscapeListener.disable()
             for (key in PC_MODE_ROTATION_KEYS) {
                 val prior = Settings.Global.getString(resolver, PC_MODE_PRIOR_PREFIX + key)
                 if (prior == null || prior == ABSENT) {
