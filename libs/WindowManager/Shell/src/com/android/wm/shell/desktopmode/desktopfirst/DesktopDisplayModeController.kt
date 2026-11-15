@@ -249,10 +249,21 @@ class DesktopDisplayModeController(
         val wct = WindowContainerTransaction()
         wct.setWindowingMode(tdaInfo.token, targetDisplayWindowingMode)
         wct.setIsTaskMoveAllowed(tdaInfo.token, taskMoveAllowed)
+        // A desk root reports the activity type of its children, so the loop below would pin a
+        // desk that inherited FULLSCREEN (e.g. while PC mode was off) to FULLSCREEN and every
+        // window opened in it afterwards would be fullscreen. Desk roots must stay FREEFORM.
+        val deskRootIds =
+            desktopTasksController.get().orElse(null)?.getDeskIds(displayId) ?: emptySet()
         shellTaskOrganizer
             .getRunningTasks(displayId)
-            .filter { it.activityType == ACTIVITY_TYPE_STANDARD }
+            .filter { it.activityType == ACTIVITY_TYPE_STANDARD || it.taskId in deskRootIds }
             .forEach {
+                if (it.taskId in deskRootIds) {
+                    wct.setWindowingMode(it.token, WINDOWING_MODE_FREEFORM)
+                    return@forEach
+                }
+                // Tasks inside a desk inherit its windowing mode; don't pin them either.
+                if (it.parentTaskId in deskRootIds) return@forEach
                 // With multi-desks, display windowing mode doesn't affect the windowing
                 // mode of freeform tasks but fullscreen tasks which are the direct children
                 // of TDA.

@@ -520,6 +520,10 @@ class DesktopTasksController(
         // TODO(b/467367552): Update client invocation to DesksController.
         desksController.getActiveDeskId(displayId, userId)
 
+    /** Returns the ids of the desks in [displayId]; a desk id is its root task id. */
+    fun getDeskIds(displayId: Int, userId: Int = shellController.currentUserId): Set<Int> =
+        userRepositories.getProfile(userId).getDeskIds(displayId)
+
     /**
      * Moves focused task to desktop mode for given [displayId].
      *
