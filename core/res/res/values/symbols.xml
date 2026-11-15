@@ -3984,6 +3984,7 @@
   <java-symbol type="string" name="mouse_keys_feature_name"/>
   <java-symbol type="string" name="reduce_bright_colors_feature_name" />
   <java-symbol type="string" name="config_defaultAccessibilityService" />
+  <java-symbol type="array" name="config_accessibilityToolServicesOverride" />
   <java-symbol type="string" name="config_defaultSelectToSpeakService" />
   <java-symbol type="string" name="config_defaultVoiceAccessService" />
   <java-symbol type="string" name="config_defaultAccessibilityNotificationSound" />

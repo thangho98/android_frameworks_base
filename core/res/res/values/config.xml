@@ -5070,6 +5070,11 @@
          exists on the device, the accessibility shortcut will be disabled by default. -->
     <string name="config_defaultAccessibilityService" translatable="false"></string>
 
+    <!-- Accessibility services (flattened ComponentNames) the system treats as accessibility
+         tools even if they don't declare android:isAccessibilityTool, e.g. a remote-control app
+         that must be able to tap permission dialogs. Empty by default. -->
+    <string-array name="config_accessibilityToolServicesOverride" translatable="false" />
+
     <!-- The component name, flattened to a string, for the default select to speak service to be
          enabled by the accessibility keyboard shortcut. If the service with the specified component
          name is not preinstalled then this shortcut will do nothing. -->

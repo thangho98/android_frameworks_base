@@ -2979,6 +2979,12 @@ public class AccessibilityManagerService extends IAccessibilityManager.Stub
                 Slog.e(LOG_TAG, "Error while initializing AccessibilityServiceInfo", xppe);
                 continue;
             }
+            if (!accessibilityServiceInfo.isAccessibilityTool() && ArrayUtils.contains(
+                    mContext.getResources().getStringArray(
+                            com.android.internal.R.array.config_accessibilityToolServicesOverride),
+                    accessibilityServiceInfo.getComponentName().flattenToShortString())) {
+                accessibilityServiceInfo.setAccessibilityTool(true);
+            }
             if (!accessibilityServiceInfo.isWithinParcelableSize()) {
                 Slog.e(LOG_TAG, "Skipping service "
                         + accessibilityServiceInfo.getResolveInfo().getComponentInfo()
