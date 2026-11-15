@@ -410,6 +410,7 @@ class DesktopDisplayModeController(
     private fun applyPcModeRotation(enabled: Boolean): Boolean {
         val resolver = context.contentResolver
         val saved = Settings.Global.getString(resolver, PC_MODE_PRIOR_SAVED) == "1"
+        if (!enabled) pcModeLandscapeListener.disable()
         if (enabled) {
             if (!saved) {
                 for (key in PC_MODE_ROTATION_KEYS) {
@@ -432,7 +433,6 @@ class DesktopDisplayModeController(
             if (pcModeLandscapeListener.canDetectOrientation()) pcModeLandscapeListener.enable()
             logV("PC mode on: rotation locked to landscape")
         } else if (!enabled && saved) {
-            pcModeLandscapeListener.disable()
             for (key in PC_MODE_ROTATION_KEYS) {
                 val prior = Settings.Global.getString(resolver, PC_MODE_PRIOR_PREFIX + key)
                 if (prior == null || prior == ABSENT) {
