@@ -329,6 +329,30 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
     }
 
     /**
+     * Returns the user whose IME serves an editor of {@code clientUserId}.
+     *
+     * <p>Like ZUI app twins, apps in a clone profile use the parent's IME (same keyboard,
+     * settings and dictionary); only the cloned app's own data is separate. Work/private
+     * profiles, secondary users and concurrent multi-user mode keep per-user IMEs.</p>
+     */
+    @UserIdInt
+    private int resolveImeOwnerUserId(@UserIdInt int clientUserId) {
+        if (mConcurrentMultiUserModeEnabled) {
+            return clientUserId;
+        }
+        final UserInfo info = mUserManagerInternal.getUserInfo(clientUserId);
+        if (info == null || !info.isCloneProfile()) {
+            return clientUserId;
+        }
+        final int parentUserId = mUserManagerInternal.getProfileParentId(clientUserId);
+        if (parentUserId == clientUserId
+                || !mUserManagerInternal.isUserUnlockingOrUnlocked(parentUserId)) {
+            return clientUserId;
+        }
+        return parentUserId;
+    }
+
+    /**
      * Figures out the target IME user ID for a given {@link Binder} IPC.
      *
      * @param callingProcessUserId the user ID of the calling process
@@ -3934,7 +3958,11 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
                 cs.mClient.onStartInputResult(res, startInputSeq);
                 // For first-time client bind, MSG_BIND should arrive after MSG_START_INPUT_RESULT.
                 if (res.result == InputBindResult.ResultCode.SUCCESS_WAITING_IME_SESSION) {
-                    requestClientSessionLocked(cs, userId);
+                    // Request the session from the IME that actually bound this client: the
+                    // clone-profile owner may have changed (parent unlock) since the bind.
+                    final int ownerUserId = resolveImeOwnerUserId(userId);
+                    requestClientSessionLocked(cs,
+                            getUserData(ownerUserId).mCurClient == cs ? ownerUserId : userId);
                     requestClientSessionForAccessibilityLocked(cs);
                 }
             } else {
@@ -3986,6 +4014,9 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
             Slog.w(TAG, "User #" + userId + " is not running.");
             return InputBindResult.INVALID_USER;
         }
+        // App twins: bind the clone profile's editor to its parent's IME. The caller checks above
+        // ran on the real client user; the client (cs.mUid/package) stays the clone app.
+        userId = resolveImeOwnerUserId(userId);
         final var userData = getUserData(userId);
         try {
             Trace.traceBegin(TRACE_TAG_WINDOW_MANAGER,
@@ -6219,6 +6250,9 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
         public void onCreateInlineSuggestionsRequest(@UserIdInt int userId,
                 @NonNull InlineSuggestionsRequestInfo requestInfo,
                 @NonNull InlineSuggestionsRequestCallback cb) {
+            // A clone-profile app's editor is served by the parent's IME (see
+            // resolveImeOwnerUserId), so the inline request must go to that IME as well.
+            userId = resolveImeOwnerUserId(userId);
             // Get the device global touch exploration state before lock to avoid deadlock.
             final boolean touchExplorationEnabled = AccessibilityManagerInternal.get()
                     .isTouchExplorationEnabled(userId);
