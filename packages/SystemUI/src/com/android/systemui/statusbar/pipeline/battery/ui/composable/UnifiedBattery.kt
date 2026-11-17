@@ -235,32 +235,29 @@ fun BatteryLayout(
             } else if (iconStyle == BatteryRepository.ICON_STYLE_TEXT) {
                 // Empty on purpose
             } else {
+                // Draw the attribution (charging bolt etc.) inside the body, ahead of any
+                // percentage glyphs, and keep the cap, instead of replacing the cap with it.
+                val bodyGlyphsProvider: () -> List<BatteryGlyph> =
+                    if (attribution != null) {
+                        { listOf(attribution) + glyphsProvider() }
+                    } else {
+                        glyphsProvider
+                    }
                 BatteryBody(
                     pathSpec = BatteryFrame.bodyPathSpec,
                     levelProvider = levelProvider,
-                    glyphsProvider = glyphsProvider,
+                    glyphsProvider = bodyGlyphsProvider,
                     isFullProvider = isFullProvider,
                     colorsProvider = colorsProvider,
                     modifier = Modifier.layoutId(BatteryMeasurePolicy.LayoutId.Frame),
                     contentDescription = contentDescription,
                 )
-                if (attribution != null) {
-                    BatteryAttribution(
-                        attr = attribution,
-                        colorsProvider = colorsProvider,
-                        modifier =
-                            Modifier.layoutId(
-                                BatteryMeasurePolicy.LayoutId.Attribution(wrapped = attribution)
-                            ),
-                    )
-                } else {
-                    BatteryCap(
-                        colorsProvider = colorsProvider,
-                        isFullProvider = isFullProvider,
-                        glyphsProvider = glyphsProvider,
-                        modifier = Modifier.layoutId(BatteryMeasurePolicy.LayoutId.Cap),
-                    )
-                }
+                BatteryCap(
+                    colorsProvider = colorsProvider,
+                    isFullProvider = isFullProvider,
+                    glyphsProvider = bodyGlyphsProvider,
+                    modifier = Modifier.layoutId(BatteryMeasurePolicy.LayoutId.Cap),
+                )
             }
         },
         measurePolicy = BatteryMeasurePolicy(),
@@ -624,29 +621,6 @@ fun BatteryCap(
 
         val s = pathSpec.scaleTo(size.width, size.height)
         scale(s, pivot = Offset.Zero) { drawPath(pathSpec.path, color = color) }
-    }
-}
-
-@Composable
-fun BatteryAttribution(
-    attr: BatteryGlyph,
-    colorsProvider: () -> BatteryColors,
-    modifier: Modifier = Modifier,
-) {
-    val stroke = remember { Stroke(width = 2f) }
-    // Do not RTL the attribution, because they are text-like. '?' shouldn't be flipped, for example
-    Canvas(modifier = modifier) {
-        val s = attr.scaleTo(size.width, size.height)
-        val colors = colorsProvider()
-        scale(s, pivot = Offset.Zero) {
-            drawPath(
-                path = attr.path,
-                color = Color.Black,
-                style = stroke,
-                blendMode = BlendMode.Clear,
-            )
-            drawPath(attr.path, color = colors.attribution)
-        }
     }
 }
 
