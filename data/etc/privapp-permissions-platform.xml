@@ -39,6 +39,7 @@ applications that come with the platform
     </privapp-permissions>
 
     <privapp-permissions package="com.android.credentialmanager">
+        <permission name="android.permission.INTERACT_ACROSS_USERS" />
         <permission name="android.permission.SET_BIOMETRIC_DIALOG_ADVANCED" />
     </privapp-permissions>
 

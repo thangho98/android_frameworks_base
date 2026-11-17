@@ -40,6 +40,7 @@ import com.android.credentialmanager.createflow.EnabledProviderInfo
 import com.android.credentialmanager.model.creation.RemoteInfo
 import com.android.credentialmanager.createflow.RequestDisplayInfo
 import com.android.credentialmanager.model.get.ProviderInfo
+import com.android.credentialmanager.ktx.getProviderLabelAndIcon
 import com.android.credentialmanager.ktx.toProviderList
 import androidx.credentials.CreateCredentialRequest
 import androidx.credentials.CreateCustomCredentialRequest
@@ -71,65 +72,6 @@ fun getAppLabel(
     } catch (e: Exception) {
         Log.e(Constants.LOG_TAG, "Caller app not found", e)
         null
-    }
-}
-
-private fun getServiceLabelAndIcon(
-    pm: PackageManager,
-    providerFlattenedComponentName: String
-): Pair<String, Drawable>? {
-    var providerLabel: String? = null
-    var providerIcon: Drawable? = null
-    val component = ComponentName.unflattenFromString(providerFlattenedComponentName)
-    if (component == null) {
-        // Test data has only package name not component name.
-        // For test data usage only.
-        try {
-            val pkgInfo = getPackageInfo(pm, providerFlattenedComponentName)
-            val applicationInfo = checkNotNull(pkgInfo.applicationInfo)
-            providerLabel =
-                applicationInfo.loadSafeLabel(
-                    pm, 0f,
-                    TextUtils.SAFE_STRING_FLAG_FIRST_LINE or TextUtils.SAFE_STRING_FLAG_TRIM
-                ).toString()
-            providerIcon = applicationInfo.loadIcon(pm)
-        } catch (e: Exception) {
-            Log.e(Constants.LOG_TAG, "Provider package info not found", e)
-        }
-    } else {
-        try {
-            val si = pm.getServiceInfo(component, PackageManager.ComponentInfoFlags.of(0))
-            providerLabel = si.loadSafeLabel(
-                pm, 0f,
-                TextUtils.SAFE_STRING_FLAG_FIRST_LINE or TextUtils.SAFE_STRING_FLAG_TRIM
-            ).toString()
-            providerIcon = si.loadIcon(pm)
-        } catch (e: PackageManager.NameNotFoundException) {
-            Log.e(Constants.LOG_TAG, "Provider service info not found", e)
-            // Added for mdoc use case where the provider may not need to register a service and
-            // instead only relies on the registration api.
-            try {
-                val pkgInfo = getPackageInfo(pm, providerFlattenedComponentName)
-                val applicationInfo = checkNotNull(pkgInfo.applicationInfo)
-                providerLabel =
-                    applicationInfo.loadSafeLabel(
-                        pm, 0f,
-                        TextUtils.SAFE_STRING_FLAG_FIRST_LINE or TextUtils.SAFE_STRING_FLAG_TRIM
-                    ).toString()
-                providerIcon = applicationInfo.loadIcon(pm)
-            } catch (e: Exception) {
-                Log.e(Constants.LOG_TAG, "Provider package info not found", e)
-            }
-        }
-    }
-    return if (providerLabel == null || providerIcon == null) {
-        Log.d(
-            Constants.LOG_TAG,
-            "Failed to load provider label/icon for provider $providerFlattenedComponentName"
-        )
-        null
-    } else {
-        Pair(providerLabel, providerIcon)
     }
 }
 
@@ -190,8 +132,8 @@ class GetFlowUtils {
                 if (!requestInfo.hasPermissionToOverrideDefault() ||
                     preferUiBrandingComponentName == null) null
                 else {
-                    val (displayName, icon) = getServiceLabelAndIcon(
-                        context.packageManager, preferUiBrandingComponentName.flattenToString())
+                    val (displayName, icon) = context.getProviderLabelAndIcon(
+                        preferUiBrandingComponentName.flattenToString())
                         ?: Pair(null, null)
                     if (displayName != null && icon != null) {
                         TopBrandingContent(icon, displayName)
@@ -232,8 +174,7 @@ class CreateFlowUtils {
         ): List<EnabledProviderInfo> {
             val providerList: MutableList<EnabledProviderInfo> = mutableListOf()
             providerDataList.forEach {
-                val providerLabelAndIcon = getServiceLabelAndIcon(
-                    context.packageManager,
+                val providerLabelAndIcon = context.getProviderLabelAndIcon(
                     it.providerFlattenedComponentName
                 ) ?: return@forEach
                 val (providerLabel, providerIcon) = providerLabelAndIcon
@@ -259,8 +200,7 @@ class CreateFlowUtils {
         ): List<DisabledProviderInfo> {
             val providerList: MutableList<DisabledProviderInfo> = mutableListOf()
             providerDataList?.forEach {
-                val providerLabelAndIcon = getServiceLabelAndIcon(
-                    context.packageManager,
+                val providerLabelAndIcon = context.getProviderLabelAndIcon(
                     it.providerFlattenedComponentName
                 ) ?: return@forEach
                 val (providerLabel, providerIcon) = providerLabelAndIcon

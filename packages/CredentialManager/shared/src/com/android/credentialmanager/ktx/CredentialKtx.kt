@@ -27,6 +27,7 @@ import android.credentials.selection.Entry
 import android.credentials.selection.GetCredentialProviderData
 import android.graphics.drawable.Drawable
 import android.os.Bundle
+import android.os.UserManager
 import android.text.TextUtils
 import android.util.Log
 import androidx.activity.result.IntentSenderRequest
@@ -72,8 +73,7 @@ fun List<GetCredentialProviderData>.toProviderList(
 ): List<ProviderInfo> {
     val providerList: MutableList<ProviderInfo> = mutableListOf()
     this.forEach {
-        val providerLabelAndIcon = getServiceLabelAndIcon(
-            context.packageManager,
+        val providerLabelAndIcon = context.getProviderLabelAndIcon(
             it.providerFlattenedComponentName
         ) ?: return@forEach
         val (providerLabel, providerIcon) = providerLabelAndIcon
@@ -349,6 +349,35 @@ private fun getActionEntryList(
 }
 
 
+
+/**
+ * Package manager to look up credential provider services with. Apps in a clone profile are
+ * served by the parent user's providers (CredentialManagerService), which need not be installed
+ * in the clone profile, so their labels and icons come from the parent.
+ */
+private fun Context.credentialProviderPackageManager(): PackageManager? {
+    val um = getSystemService(UserManager::class.java) ?: return null
+    if (!um.isCloneProfile) return null
+    return try {
+        val parent = um.getProfileParent(user) ?: return null
+        createContextAsUser(parent, 0).packageManager
+    } catch (e: SecurityException) {
+        Log.w(TAG, "Cannot look up the parent user's credential providers", e)
+        null
+    }
+}
+
+/**
+ * Label and icon of a credential provider: from the user whose providers serve this one (see
+ * credentialProviderPackageManager), else from this user.
+ */
+fun Context.getProviderLabelAndIcon(
+    providerFlattenedComponentName: String
+): Pair<String, Drawable>? {
+    val providerPm = credentialProviderPackageManager()
+    return providerPm?.let { getServiceLabelAndIcon(it, providerFlattenedComponentName) }
+        ?: getServiceLabelAndIcon(packageManager, providerFlattenedComponentName)
+}
 
 private fun getServiceLabelAndIcon(
     pm: PackageManager,
