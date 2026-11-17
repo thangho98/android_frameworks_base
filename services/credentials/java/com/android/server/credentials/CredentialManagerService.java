@@ -32,6 +32,7 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.UserInfo;
 import android.content.res.Resources;
 import android.credentials.ClearCredentialStateRequest;
 import android.credentials.CreateCredentialException;
@@ -72,10 +73,12 @@ import android.util.SparseArray;
 
 import com.android.internal.R;
 import com.android.internal.annotations.GuardedBy;
+import com.android.server.LocalServices;
 import com.android.server.credentials.metrics.ApiName;
 import com.android.server.credentials.metrics.ApiStatus;
 import com.android.server.infra.AbstractMasterSystemService;
 import com.android.server.infra.SecureSettingsServiceNameResolver;
+import com.android.server.pm.UserManagerInternal;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -332,9 +335,12 @@ public final class CredentialManagerService
     }
 
     private void runForUser(@NonNull final Consumer<CredentialManagerServiceImpl> c) {
-        final int userId = UserHandle.getCallingUserId();
+        final int callingUserId = UserHandle.getCallingUserId();
         final long origId = Binder.clearCallingIdentity();
         try {
+            // The request (client app, UI, callbacks) stays in the calling user; only the
+            // providers it talks to may come from another user (see getProviderOwnerUserId).
+            final int userId = getProviderOwnerUserId(callingUserId);
             synchronized (mLock) {
                 final List<CredentialManagerServiceImpl> services =
                         getCredentialProviderServicesLocked(userId);
@@ -345,6 +351,28 @@ public final class CredentialManagerService
         } finally {
             Binder.restoreCallingIdentity(origId);
         }
+    }
+
+    /**
+     * Returns the user whose credential providers serve a request from {@code userId}.
+     *
+     * <p>Like ZUI app twins, apps in a clone profile use the parent's providers (one vault, no
+     * second login); the caller's identity, origin and package checks still use the clone
+     * user. Work/private profiles and other users keep their own providers. Caller identity
+     * must already be cleared.</p>
+     */
+    @UserIdInt
+    private static int getProviderOwnerUserId(@UserIdInt int userId) {
+        final UserManagerInternal umi = LocalServices.getService(UserManagerInternal.class);
+        final UserInfo info = umi.getUserInfo(userId);
+        if (info == null || !info.isCloneProfile()) {
+            return userId;
+        }
+        final int parentUserId = umi.getProfileParentId(userId);
+        if (parentUserId == userId || !umi.isUserUnlockingOrUnlocked(parentUserId)) {
+            return userId;
+        }
+        return parentUserId;
     }
 
     static Set<ComponentName> getPrimaryProvidersForUserId(Context context, int userId) {
@@ -409,7 +437,7 @@ public final class CredentialManagerService
                 activeCredentialContainers) {
             ProviderSession providerSession = ProviderRegistryGetSession.createNewSession(
                     mContext,
-                    UserHandle.getCallingUserId(),
+                    getProviderOwnerUserId(UserHandle.getCallingUserId()),
                     session,
                     session.mClientAppInfo,
                     result.second.mPackageName,
@@ -431,7 +459,7 @@ public final class CredentialManagerService
                 activeCredentialContainers) {
             ProviderSession providerSession = ProviderRegistryGetSession.createNewSession(
                     mContext,
-                    UserHandle.getCallingUserId(),
+                    getProviderOwnerUserId(UserHandle.getCallingUserId()),
                     session,
                     session.mClientAppInfo,
                     result.second.mPackageName,
@@ -448,7 +476,8 @@ public final class CredentialManagerService
     getFilteredResultFromRegistry(List<CredentialOption> options) {
         // Session for active/provisioned credential descriptions;
         CredentialDescriptionRegistry registry =
-                CredentialDescriptionRegistry.forUser(UserHandle.getCallingUserId());
+                CredentialDescriptionRegistry.forUser(
+                        getProviderOwnerUserId(UserHandle.getCallingUserId()));
 
         // All requested credential descriptions based on the given request.
         Set<Set<String>> requestedCredentialDescriptions =
@@ -582,7 +611,7 @@ public final class CredentialManagerService
                             callback,
                             request,
                             constructCallingAppInfo(callingPackage, userId, request.getOrigin()),
-                            getEnabledProvidersForUser(userId),
+                            getRequestEnabledProviders(userId),
                             CancellationSignal.fromTransport(cancelTransport),
                             clientBinder
                     );
@@ -642,7 +671,7 @@ public final class CredentialManagerService
                             callback,
                             request,
                             constructCallingAppInfo(callingPackage, userId, request.getOrigin()),
-                            getEnabledProvidersForUser(userId),
+                            getRequestEnabledProviders(userId),
                             CancellationSignal.fromTransport(cancelTransport),
                             timestampBegan);
             addSessionLocked(userId, session);
@@ -697,7 +726,7 @@ public final class CredentialManagerService
                             getCredentialCallback,
                             request,
                             constructCallingAppInfo(callingPackage, userId, request.getOrigin()),
-                            getEnabledProvidersForUser(userId),
+                            getRequestEnabledProviders(userId),
                             CancellationSignal.fromTransport(cancelTransport),
                             timestampBegan,
                             prepareGetCredentialCallback);
@@ -820,8 +849,8 @@ public final class CredentialManagerService
                             request,
                             callback,
                             constructCallingAppInfo(callingPackage, userId, request.getOrigin()),
-                            getEnabledProvidersForUser(userId),
-                            getPrimaryProvidersForUserId(getContext(), userId),
+                            getRequestEnabledProviders(userId),
+                            getRequestPrimaryProviders(userId),
                             CancellationSignal.fromTransport(cancelTransport),
                             timestampBegan);
             addSessionLocked(userId, session);
@@ -1035,6 +1064,29 @@ public final class CredentialManagerService
             }
         }
 
+        /**
+         * Enabled providers for a request from {@code userId}: those of the user whose providers
+         * serve it (see getProviderOwnerUserId). Internal read, after the caller was checked.
+         */
+        private Set<ComponentName> getRequestEnabledProviders(@UserIdInt int userId) {
+            final long origId = Binder.clearCallingIdentity();
+            try {
+                return getEnabledProvidersForUser(getProviderOwnerUserId(userId));
+            } finally {
+                Binder.restoreCallingIdentity(origId);
+            }
+        }
+
+        /** Primary providers for a request from {@code userId}, like getRequestEnabledProviders. */
+        private Set<ComponentName> getRequestPrimaryProviders(@UserIdInt int userId) {
+            final long origId = Binder.clearCallingIdentity();
+            try {
+                return getPrimaryProvidersForUserId(getContext(), getProviderOwnerUserId(userId));
+            } finally {
+                Binder.restoreCallingIdentity(origId);
+            }
+        }
+
         private Set<ComponentName> getEnabledProvidersForUser(int userId) {
             final int resolvedUserId = ActivityManager.handleIncomingUser(
                     Binder.getCallingPid(), Binder.getCallingUid(),
@@ -1085,7 +1137,7 @@ public final class CredentialManagerService
                             callback,
                             request,
                             constructCallingAppInfo(callingPackage, userId, null),
-                            getEnabledProvidersForUser(userId),
+                            getRequestEnabledProviders(userId),
                             CancellationSignal.fromTransport(cancelTransport),
                             timestampBegan);
             addSessionLocked(userId, session);
