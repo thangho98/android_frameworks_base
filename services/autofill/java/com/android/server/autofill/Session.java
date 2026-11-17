@@ -1735,13 +1735,19 @@ final class Session
                         + ", secondary service component name: "
                         + secondaryServiceComponentName);
 
+        // The user's autofill service may live in another user (clone profile -> parent, see
+        // AutofillManagerServiceImpl#getBindUserIdForService); the credential autofill service
+        // is a system component and stays in the session's user.
         mRemoteFillService =
                 primaryServiceComponentName == null
                         ? null
                         : new RemoteFillService(
                                 context,
                                 primaryServiceComponentName,
-                                userId,
+                                primaryServiceComponentName.equals(serviceComponentName)
+                                        ? service.getBindUserIdForService(
+                                                primaryServiceComponentName)
+                                        : userId,
                                 this,
                                 bindInstantServiceAllowed,
                                 mCredentialAutofillService);
@@ -1750,7 +1756,10 @@ final class Session
                         ? null
                         : new SecondaryProviderHandler(
                                 context,
-                                userId,
+                                secondaryServiceComponentName.equals(serviceComponentName)
+                                        ? service.getBindUserIdForService(
+                                                secondaryServiceComponentName)
+                                        : userId,
                                 bindInstantServiceAllowed,
                                 this::onSecondaryFillResponse,
                                 secondaryServiceComponentName,

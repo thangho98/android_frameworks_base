@@ -210,7 +210,7 @@ public abstract class AbstractPerUserSystemService<S extends AbstractPerUserSyst
                 try {
                     serviceComponent = ComponentName.unflattenFromString(componentName);
                     serviceInfo = AppGlobals.getPackageManager().getServiceInfo(serviceComponent,
-                            0, mUserId);
+                            0, getServiceProviderUserId());
                     if (serviceInfo == null) {
                         Slog.e(mTag, "Bad service name: " + componentName);
                     }
@@ -274,7 +274,16 @@ public abstract class AbstractPerUserSystemService<S extends AbstractPerUserSyst
     @Nullable
     @GuardedBy("mLock")
     protected final String getComponentNameLocked() {
-        return mMaster.mServiceNameResolver.getServiceName(mUserId);
+        return mMaster.mServiceNameResolver.getServiceName(getServiceProviderUserId());
+    }
+
+    /**
+     * Gets the user whose settings choose, and whose packages provide, this user's service.
+     * Defaults to this user; a subclass may return another user to share that user's service.
+     */
+    @UserIdInt
+    protected int getServiceProviderUserId() {
+        return mUserId;
     }
 
     /**

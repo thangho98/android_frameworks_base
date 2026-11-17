@@ -33,6 +33,7 @@ import static com.android.server.autofill.Helper.sVerbose;
 
 import android.annotation.NonNull;
 import android.annotation.Nullable;
+import android.annotation.UserIdInt;
 import android.app.ActivityManagerInternal;
 import android.content.ComponentName;
 import android.content.Context;
@@ -42,6 +43,7 @@ import android.content.pm.PackageManager.NameNotFoundException;
 import android.content.pm.PackageManagerInternal;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
+import android.content.pm.UserInfo;
 import android.graphics.Rect;
 import android.metrics.LogMaker;
 import android.os.AsyncTask;
@@ -220,6 +222,13 @@ final class AutofillManagerServiceImpl
 
     private final PackageManagerInternal mPmInternal;
 
+    /**
+     * User whose autofill service serves this user. Like ZUI app twins, apps in a clone profile
+     * use the parent's service (same vault, no second login); sessions stay in this user.
+     */
+    @UserIdInt
+    private final int mServiceProviderUserId;
+
     AutofillManagerServiceImpl(AutofillManagerService master, Object lock,
             LocalLog uiLatencyHistory, LocalLog wtfHistory, int userId, AutoFillUI ui,
             AutofillCompatState autofillCompatState,
@@ -236,6 +245,7 @@ final class AutofillManagerServiceImpl
         mContentCaptureManagerInternal = LocalServices.getService(
                 ContentCaptureManagerInternal.class);
         mUserManagerInternal = LocalServices.getService(UserManagerInternal.class);
+        mServiceProviderUserId = resolveServiceProviderUserId(userId);
         mDisabledInfoCache = disableCache;
         updateLocked(disabled);
         mActivityTaskManagerInternal = LocalServices.getService(ActivityTaskManagerInternal.class);
@@ -326,6 +336,33 @@ final class AutofillManagerServiceImpl
         return enabledChanged;
     }
 
+    @UserIdInt
+    private int resolveServiceProviderUserId(@UserIdInt int userId) {
+        final UserInfo info = mUserManagerInternal.getUserInfo(userId);
+        if (info == null || !info.isCloneProfile()) {
+            return userId;
+        }
+        final int parentUserId = mUserManagerInternal.getProfileParentId(userId);
+        return parentUserId == UserHandle.USER_NULL ? userId : parentUserId;
+    }
+
+    @Override // from PerUserSystemService
+    @UserIdInt
+    protected int getServiceProviderUserId() {
+        return mServiceProviderUserId;
+    }
+
+    /**
+     * User to bind {@code component} as: the provider user for the user's autofill service, but
+     * the credential autofill service is a system component that serves this user's own
+     * credential providers, so it always runs in this user.
+     */
+    @UserIdInt
+    int getBindUserIdForService(@Nullable ComponentName component) {
+        return component != null && !component.equals(mMaster.mCredentialAutofillService)
+                ? mServiceProviderUserId : mUserId;
+    }
+
     @Override // from PerUserSystemService
     protected ServiceInfo newServiceInfoLocked(@NonNull ComponentName serviceComponent)
             throws NameNotFoundException {
@@ -338,7 +375,7 @@ final class AutofillManagerServiceImpl
                     // TODO: Remove MATCH_INSTANT flag after completing refactoring the CTS module
                     //       to make the test autofill service a separate apk.
                     PackageManager.GET_META_DATA | PackageManager.MATCH_INSTANT,
-                    mUserId);
+                    mServiceProviderUserId);
         boolean serviceHasAutofillIntentFilter = false;
         for (ResolveInfo resolveInfo : resolveInfos) {
             final ServiceInfo serviceInfo = resolveInfo.serviceInfo;
@@ -354,7 +391,7 @@ final class AutofillManagerServiceImpl
             throw new SecurityException("Service does not declare intent filter "
                             + AutofillService.SERVICE_INTERFACE);
         }
-        mInfo = new AutofillServiceInfo(getContext(), serviceComponent, mUserId);
+        mInfo = new AutofillServiceInfo(getContext(), serviceComponent, mServiceProviderUserId);
         return mInfo.getServiceInfo();
     }
 
@@ -855,7 +892,7 @@ final class AutofillManagerServiceImpl
                     new RemoteFillService(
                             getContext(),
                             mInfo.getServiceInfo().getComponentName(),
-                            mUserId,
+                            getBindUserIdForService(mInfo.getServiceInfo().getComponentName()),
                             /* callbacks= */ null,
                             mMaster.isInstantServiceAllowed(),
                             /* credentialAutofillService= */ null);
@@ -1493,7 +1530,10 @@ final class AutofillManagerServiceImpl
     @GuardedBy("mLock")
     private boolean isCalledByServiceLocked(@NonNull String methodName, int callingUid) {
         final String servicePackageName = getServicePackageName();
+        // The service runs in the provider user (the parent, for a clone profile); a same-named
+        // package in another user is not this user's service.
         if (servicePackageName == null
+                || UserHandle.getUserId(callingUid) != mServiceProviderUserId
                 || !mPmInternal.isSameApp(servicePackageName, callingUid,
                         UserHandle.getUserId(callingUid))) {
             Slog.w(TAG, methodName + "() called by UID " + callingUid
@@ -1700,7 +1740,8 @@ final class AutofillManagerServiceImpl
     void requestSavedPasswordCount(IResultReceiver receiver) {
         RemoteFillService remoteService =
                 new RemoteFillService(
-                        getContext(), mInfo.getServiceInfo().getComponentName(), mUserId,
+                        getContext(), mInfo.getServiceInfo().getComponentName(),
+                        getBindUserIdForService(mInfo.getServiceInfo().getComponentName()),
                         /* callbacks= */ null, mMaster.isInstantServiceAllowed(),
                         mMaster.mCredentialAutofillService);
         remoteService.onSavedPasswordCountRequest(receiver);

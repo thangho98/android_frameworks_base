@@ -433,6 +433,53 @@ public final class AutofillManagerService
     }
 
     @Override // from AbstractMasterSystemService
+    protected void updateCachedServiceLocked(@UserIdInt int userId) {
+        super.updateCachedServiceLocked(userId);
+        // Clone profiles use this user's autofill service (see
+        // AutofillManagerServiceImpl#getServiceProviderUserId): follow a service setting change.
+        for (int cloneId : getActiveCloneProfilesLocked(userId)) {
+            super.updateCachedServiceLocked(cloneId);
+        }
+    }
+
+    /**
+     * Parent of a clone profile (whose autofill service the clone uses), or
+     * {@link UserHandle#USER_NULL} for any other user.
+     */
+    @UserIdInt
+    private int getCloneParentLocked(@UserIdInt int userId) {
+        if (mUm == null) {
+            return UserHandle.USER_NULL;
+        }
+        final UserInfo info = mUm.getUserInfo(userId);
+        if (info == null || !info.isCloneProfile()) {
+            return UserHandle.USER_NULL;
+        }
+        final int parentId = mUm.getProfileParentId(userId);
+        return parentId == userId ? UserHandle.USER_NULL : parentId;
+    }
+
+    /** Clone profiles of {@code userId} that currently have a cached autofill service. */
+    @GuardedBy("mLock")
+    @NonNull
+    private List<Integer> getActiveCloneProfilesLocked(@UserIdInt int userId) {
+        final List<Integer> clones = new ArrayList<>();
+        if (mUm == null) {
+            return clones; // package monitor fired before the constructor finished
+        }
+        for (int profileId : mUm.getProfileIds(userId, /* enabledOnly= */ false)) {
+            if (profileId == userId || peekServiceForUserLocked(profileId) == null) {
+                continue;
+            }
+            final UserInfo profile = mUm.getUserInfo(profileId);
+            if (profile != null && profile.isCloneProfile()) {
+                clones.add(profileId);
+            }
+        }
+        return clones;
+    }
+
+    @Override // from AbstractMasterSystemService
     protected void registerForExtraSettingsChanges(@NonNull ContentResolver resolver,
             @NonNull ContentObserver observer) {
         resolver.registerContentObserver(Settings.Global.getUriFor(
@@ -569,6 +616,19 @@ public final class AutofillManagerService
     @Override // from AbstractMasterSystemService
     protected AutofillManagerServiceImpl newServiceLocked(@UserIdInt int resolvedUserId,
             boolean disabled) {
+        // A clone profile's service is provided by its parent. Keep the parent's service cached
+        // while the clone's exists: the package monitor only reacts to the provider package
+        // (update, force-stop, removal) through the parent's cached service, and removing that
+        // one also removes the clone's (onServiceRemoved).
+        final int cloneParentId = getCloneParentLocked(resolvedUserId);
+        if (cloneParentId != UserHandle.USER_NULL) {
+            final long identity = Binder.clearCallingIdentity();
+            try {
+                getServiceForUserLocked(cloneParentId);
+            } finally {
+                Binder.restoreCallingIdentity(identity);
+            }
+        }
         AutoFillUI ui;
         if (sSupportMultiUserMultiDisplay) {
             ui = mUis.get(resolvedUserId);
@@ -601,6 +661,11 @@ public final class AutofillManagerService
         }
         mDisabledInfoCache.remove(userId);
         mAutofillCompatState.removeCompatibilityModeRequests(userId);
+        // Clone profiles use this user's service: drop theirs (and their sessions) too; they are
+        // recreated, with this one, on the next request.
+        for (int cloneId : getActiveCloneProfilesLocked(userId)) {
+            removeCachedServiceListLocked(cloneId);
+        }
     }
 
     @Override // from AbstractMasterSystemService
