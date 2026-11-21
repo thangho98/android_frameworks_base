@@ -110,6 +110,7 @@ import static com.android.server.policy.WindowManagerPolicy.WindowManagerFuncs.C
 import static com.android.server.policy.WindowManagerPolicy.WindowManagerFuncs.LID_BEHAVIOR_LOCK;
 import static com.android.server.policy.WindowManagerPolicy.WindowManagerFuncs.LID_BEHAVIOR_NONE;
 import static com.android.server.policy.WindowManagerPolicy.WindowManagerFuncs.LID_BEHAVIOR_SLEEP;
+import static com.android.server.policy.WindowManagerPolicy.WindowManagerFuncs.LID_ABSENT;
 import static com.android.server.policy.WindowManagerPolicy.WindowManagerFuncs.LID_CLOSED;
 import static com.android.server.policy.WindowManagerPolicy.WindowManagerFuncs.LID_OPEN;
 import static com.android.server.power.feature.flags.Flags.interactiveDozeExperience;
@@ -155,6 +156,10 @@ import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.database.ContentObserver;
 import android.graphics.Rect;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.hardware.SensorPrivacyManager;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCharacteristics;
@@ -3742,7 +3747,10 @@ public class PhoneWindowManager implements WindowManagerPolicy {
     }
 
     void readLidState() {
-        mDefaultDisplayPolicy.setLidState(mWindowManagerFuncs.getLidState());
+        // A Hall effect sensor lid has no input switch state to read back.
+        final int hallLidState = mHallLidState;
+        mDefaultDisplayPolicy.setLidState(hallLidState != LID_ABSENT
+                ? hallLidState : mWindowManagerFuncs.getLidState());
     }
 
     private void readCameraLensCoverState() {
@@ -6711,9 +6719,76 @@ public class PhoneWindowManager implements WindowManagerPolicy {
         mGestureLauncherService = LocalServices.getService(GestureLauncherService.class);
     }
 
+    /** Qualcomm sensor type of the Hall effect sensor that detects a magnetic cover. */
+    private static final String HALL_EFFECT_SENSOR_TYPE = "qti.sensor.hall_effect";
+
+    private static final int HALL_LID_DEBOUNCE_MS = 400;
+
+    /** Lid state reported by the Hall effect sensor, LID_ABSENT until it reports. */
+    private volatile int mHallLidState = LID_ABSENT;
+
+    /**
+     * Some devices (e.g. Lenovo TB-J716F) report their cover through a Hall effect sensor
+     * instead of an SW_LID input switch. Feed it into the lid switch handling: 1 = open,
+     * 0 = closed (as the stock ZUI framework does).
+     */
+    private void registerHallEffectLidSensor() {
+        final SensorManager sensorManager = mContext.getSystemService(SensorManager.class);
+        if (sensorManager == null) {
+            return;
+        }
+        Sensor hallSensor = null;
+        for (Sensor sensor : sensorManager.getSensorList(Sensor.TYPE_ALL)) {
+            if (HALL_EFFECT_SENSOR_TYPE.equals(sensor.getStringType())
+                    && (hallSensor == null || sensor.isWakeUpSensor())) {
+                hallSensor = sensor;
+            }
+        }
+        if (hallSensor == null) {
+            return;
+        }
+        Slog.i(TAG, "Using " + hallSensor.getName() + " as the lid switch");
+        final PowerManager.WakeLock debounceLock = mPowerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK, "PhoneWindowManager:HallLidDebounce");
+        debounceLock.setReferenceCounted(false);
+        sensorManager.registerListener(new SensorEventListener() {
+            private int mPendingState = LID_ABSENT;
+            private long mEventTimeNanos;
+            private final Runnable mApplyState = () -> {
+                try {
+                    if (mPendingState != mHallLidState) {
+                        mHallLidState = mPendingState;
+                        notifyLidSwitchChanged(mEventTimeNanos, mPendingState == LID_OPEN);
+                    }
+                } finally {
+                    if (debounceLock.isHeld()) debounceLock.release();
+                }
+            };
+
+            @Override
+            public void onSensorChanged(SensorEvent event) {
+                final int state = (int) event.values[0] == 1 ? LID_OPEN : LID_CLOSED;
+                if (state == mPendingState) return;
+                mPendingState = state;
+                mEventTimeNanos = event.timestamp;
+                mHandler.removeCallbacks(mApplyState);
+                // Keep the CPU awake after this wake-up sensor callback returns.
+                debounceLock.acquire(2 * HALL_LID_DEBOUNCE_MS);
+                mHandler.postDelayed(mApplyState, HALL_LID_DEBOUNCE_MS);
+            }
+
+            @Override
+            public void onAccuracyChanged(Sensor sensor, int accuracy) {
+            }
+        }, hallSensor, SensorManager.SENSOR_DELAY_NORMAL, mHandler);
+    }
+
     /** {@inheritDoc} */
     @Override
     public void systemBooted() {
+        // Not in systemReady(): the sensor reports its state at once, and the lid change
+        // broadcast throws until processes are ready.
+        registerHallEffectLidSensor();
         bindKeyguard();
         synchronized (mLock) {
             mSystemBooted = true;

@@ -479,11 +479,21 @@ public class KeyguardService extends Service {
             mKeyguardViewMediator.onDreamingStopped();
         }
 
+        /**
+         * Closing a cover only turns the screen off: like a screen timeout, it locks after the
+         * "lock after screen timeout" delay, so reopening the cover soon goes straight back in.
+         */
+        private int keyguardOffReason(@PowerManager.GoToSleepReason int pmSleepReason) {
+            if (pmSleepReason == PowerManager.GO_TO_SLEEP_REASON_LID_SWITCH) {
+                return WindowManagerPolicyConstants.OFF_BECAUSE_OF_TIMEOUT;
+            }
+            return WindowManagerPolicyConstants.translateSleepReasonToOffReason(pmSleepReason);
+        }
+
         @Override // Binder interface
         public void onStartedGoingToSleep(@PowerManager.GoToSleepReason int pmSleepReason) {
             trace("onStartedGoingToSleep pmSleepReason=" + pmSleepReason);
-            mKeyguardViewMediator.onStartedGoingToSleep(
-                    WindowManagerPolicyConstants.translateSleepReasonToOffReason(pmSleepReason));
+            mKeyguardViewMediator.onStartedGoingToSleep(keyguardOffReason(pmSleepReason));
             mPowerInteractor.onStartedGoingToSleep(pmSleepReason);
             mKeyguardLifecyclesDispatcher.dispatch(
                     KeyguardLifecyclesDispatcher.STARTED_GOING_TO_SLEEP, pmSleepReason);
@@ -495,8 +505,7 @@ public class KeyguardService extends Service {
                 powerButtonLaunchGestureTriggered) {
             trace("onFinishedGoingToSleep pmSleepReason=" + pmSleepReason
                     + " powerButtonLaunchTriggered=" + powerButtonLaunchGestureTriggered);
-            mKeyguardViewMediator.onFinishedGoingToSleep(
-                    WindowManagerPolicyConstants.translateSleepReasonToOffReason(pmSleepReason),
+            mKeyguardViewMediator.onFinishedGoingToSleep(keyguardOffReason(pmSleepReason),
                     powerButtonLaunchGestureTriggered);
             mPowerInteractor.onFinishedGoingToSleep(powerButtonLaunchGestureTriggered);
             mKeyguardLifecyclesDispatcher.dispatch(
